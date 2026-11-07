@@ -282,46 +282,54 @@ h3{ font-size: 1.06rem; margin: 0 0 .3em; }
 		radial-gradient(900px 400px at 50% 0%, var(--blush) 0%, transparent 70%),
 		var(--ivory);
 }
+.price .section-head{ margin-bottom: 2rem; }
+.price-intro{ color: var(--ink-soft); margin: 0; font-size: .98rem; }
 .price-card{
 	background: var(--paper); border: 1px solid var(--line);
 	border-radius: 22px; overflow: hidden;
 	box-shadow: var(--shadow-soft);
-	max-width: 560px; margin: 0 auto;
+	max-width: 720px; margin: 0 auto;
 }
-.price-trial{
-	display: flex; align-items: center; justify-content: center; gap: 1.2em;
-	background: linear-gradient(135deg, var(--rose), var(--rose-deep));
-	color: #fff; padding: 1.05rem 1rem;
+.price-body{ padding: 2rem clamp(1rem, 4vw, 3rem) 0; }
+.price-table-scroll{ overflow-x: auto; }
+.price-table-scroll:focus-visible{ outline: 2px solid var(--rose); outline-offset: 4px; }
+.price-table{ width: 100%; min-width: 14rem; table-layout: fixed; border-collapse: collapse; }
+.price-table caption{
+	text-align: left; font-family: var(--serif); font-weight: 600;
+	font-size: 1.2rem; letter-spacing: .06em; line-height: 1.6; padding-bottom: 1.5rem;
 }
-.price-trial .trial-label{ font-family: var(--serif); letter-spacing: .2em; font-size: 1rem; }
-.price-trial .trial-value{
-	font-family: var(--serif); font-weight: 700; font-size: 1.5rem; letter-spacing: .2em;
-	border-bottom: 1px solid rgba(255, 255, 255, .6); padding-bottom: .05em;
+.price-table caption > span{ display: block; font-family: var(--sans); font-weight: 400; font-size: .78rem; color: var(--ink-soft); letter-spacing: .04em; margin-top: .35rem; }
+.price-label-col{ width: 24%; }
+.price-table thead th{ padding: .25rem .25rem 1rem; font-weight: 500; text-align: center; }
+.price-table thead{ border-bottom: 1px solid var(--line); }
+.price-time{ display: block; font-family: var(--serif); font-size: 2rem; font-weight: 600; line-height: 1.3; white-space: nowrap; }
+.price-time > span{ font-size: .5em; margin-left: .2em; }
+.price-frequency{ display: block; font-size: .72rem; font-weight: 400; color: var(--ink-soft); margin-top: .3rem; }
+.price-table tbody th{ text-align: left; font-size: .95rem; font-weight: 500; letter-spacing: .08em; white-space: nowrap; }
+.price-table tbody td{ text-align: center; }
+.price-table tbody th, .price-table tbody td{ padding: 1.25rem .25rem; border-bottom: 1px solid var(--line); }
+.price-amount{ font-family: var(--serif); font-weight: 600; font-size: clamp(1.3rem, 3.6vw, 1.9rem); letter-spacing: .02em; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.price-amount .yen{ font-family: var(--sans); font-size: .5em; font-weight: 400; margin-left: .2em; color: var(--ink-soft); }
+.price-conditions{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: 1.1rem 0 1.4rem; color: var(--ink-soft); }
+.price-conditions p{ margin: 0; font-size: .8rem; }
+.price-conditions p:first-child{ font-size: .88rem; color: var(--ink); }
+.price-zero{ margin-left: .6em; font-family: var(--serif); font-size: 1.5rem; font-weight: 600; line-height: 1; }
+.price-zero > span{ font-family: var(--sans); font-weight: 400; font-size: .6em; margin-left: .2em; }
+.price-trial{ padding: 1.6rem clamp(1rem, 4vw, 3rem) 1.8rem; border-top: 1px solid var(--line); background: var(--blush); }
+.price-trial-copy h3{ display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: .3em .7em; font-size: 1.1rem; margin: 0 0 .5rem; }
+.price-trial-copy .trial-title{ max-width: 100%; }
+.price-trial-copy .trial-free{ font-size: 1.4em; color: var(--rose-deep); }
+.price-trial-copy p{ margin: 0 0 1.1rem; color: var(--ink-soft); font-size: .84rem; text-align: center; }
+.price-trial .btn{ display: block; width: fit-content; max-width: 100%; margin: 0 auto; letter-spacing: .06em; font-size: .9rem; }
+.price-notes{ text-align: center; font-size: .82rem; color: var(--ink-soft); margin: 1.4rem auto 0; line-height: 1.9; }
+@media (max-width: 380px){
+	.price-table tbody th{ font-size: .82rem; letter-spacing: .03em; }
+	.price-table tbody th, .price-table tbody td{ padding: 1.1rem 0; }
+	.price-label-col{ width: 21%; }
+	.price-conditions{ justify-content: center; column-gap: .8rem; }
+	.price-conditions p{ font-size: .74rem; }
+	.price-trial .btn{ width: 100%; padding-inline: .6rem; font-size: .82rem; letter-spacing: .03em; }
 }
-.price-body{ padding: 2rem clamp(1.4rem, 4vw, 2.6rem) 2.2rem; }
-.price-plan{ text-align: center; font-size: 1.12rem; margin-bottom: 1.2rem; }
-.price-plan .plan-note{ font-size: .8em; color: var(--ink-soft); font-weight: 400; margin-left: .3em; display: inline-block; max-width: 100%; } /* 「（30分／月4回）」をひとまとまりで折り返す */
-.price-rows{ margin: 0 0 1.2rem; }
-.price-row{
-	display: flex; align-items: baseline; justify-content: space-between;
-	padding: .8rem .2rem;
-	border-bottom: 1px dashed var(--line);
-}
-.price-row dt{ letter-spacing: .2em; color: var(--ink-soft); }
-.price-row dd{
-	margin: 0; font-family: var(--serif); font-weight: 600;
-	font-size: 1.7rem; color: var(--ink);
-	white-space: nowrap;
-}
-.price-row dd .yen{ font-size: .55em; margin-left: .15em; color: var(--ink-soft); }
-.price-chip{
-	text-align: center; margin: 0 auto 1.1rem; width: fit-content;
-	border: 1px solid var(--gold); color: var(--gold);
-	border-radius: 999px; padding: .25em 1.4em;
-	font-size: .85rem; letter-spacing: .2em;
-}
-.price-notes{ font-size: .82rem; color: var(--ink-soft); margin: 0; line-height: 1.9; }
-.price-lead{ text-align: center; margin: 2rem 0 1.2rem; color: var(--ink-soft); }
 
 /* ---------- Features ---------- */
 .features{ background: var(--paper); }
@@ -515,7 +523,6 @@ h3{ font-size: 1.06rem; margin: 0 0 .3em; }
 	.header-cta{ padding: .4em 1em; font-size: .8rem; letter-spacing: .06em; }
 	.hero h1{ font-size: clamp(2.3rem, 11vw, 2.9rem); }
 	.btn-big{ display: block; white-space: nowrap; padding-left: .8em; padding-right: .8em; font-size: .92rem; letter-spacing: .08em; }
-	.price-row dd{ font-size: 1.5rem; }
 	.contact-actions{ flex-direction: column; }
 	.contact-actions .btn{ display: block; }
 	.form-grid{ grid-template-columns: 1fr; gap: 1rem; }

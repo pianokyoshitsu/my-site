@@ -45,7 +45,7 @@
 		<!-- perf: LCP image -->
 		<link rel="preload" as="image" href="images/banner.jpg" fetchpriority="high" />
 
-		<link rel="stylesheet" href="assets/style.css?v=8" />
+		<link rel="stylesheet" href="assets/style.css?v=9" />
 		<!-- JS無効時：リビール非表示を解除し、送信後（#contact-sent）は完了表示に切り替える -->
 		<noscript>
 			<style>
@@ -65,7 +65,7 @@
 		  "description": "高崎市片岡町の完全個人レッスン。体験レッスン無料。基礎〜趣味・学校の伴奏・資格取得・音大受験・コンクールまで対応。",
 		  "url": "https://nanakopiano.com/",
 		  "image": "https://nanakopiano.com/og-image.jpg",
-		  "priceRange": "月謝 6,500円〜7,000円（30分×月4回・入会金不要）",
+		  "priceRange": "月謝 6,500円〜10,000円（30分または45分×月4回・入会金不要）",
 		  "openingHours": "Mo-Su 10:00-20:00",
 		  "founder": {
 		    "@type": "Person",
@@ -217,32 +217,36 @@
 		</section>
 
 		<!-- 料金 -->
-		<section class="section price" id="price">
+		<section class="section price" id="price" aria-labelledby="price-title">
 			<div class="section-inner narrow">
 				<div class="section-head center reveal">
 					<p class="eyebrow center"><span class="num">03</span><span class="en">Price</span></p>
-					<h2>料金</h2>
+					<h2 id="price-title">料金</h2>
+					<p class="price-intro"><span class="ph">30分・45分から選べる、</span><wbr><span class="ph">月4回の個人レッスン。</span></p>
 				</div>
 				<div class="price-card reveal">
-					<div class="price-trial">
-						<span class="trial-label">体験レッスン</span>
-						<span class="trial-value">無料</span>
-					</div>
 					<div class="price-body">
-						<h3 class="price-plan">通常レッスン<wbr><span class="plan-note">（30分／月4回）</span></h3>
-						<dl class="price-rows">
-							<div class="price-row"><dt>子ども</dt><dd>6,500<span class="yen">円</span></dd></div>
-							<div class="price-row"><dt>大人</dt><dd>7,000<span class="yen">円</span></dd></div>
-						</dl>
-						<p class="price-chip">入会金不要</p>
-						<p class="price-notes">
-							※ 教材費・発表会費別途<br />
-							※ 上記以外の<wbr>レッスン時間や<wbr>回数につきましても、<wbr><span class="ph">お気軽に<wbr>ご相談ください。</span>
-						</p>
+						<div class="price-table-scroll" role="region" aria-label="レッスン料金（表が収まらない場合は横にスクロールできます）" tabindex="0">
+						<table class="price-table">
+							<caption>通常レッスンの月謝<span>月4回・1か月分の料金です</span></caption>
+							<colgroup><col class="price-label-col" /><col /><col /></colgroup>
+							<thead>
+								<tr><td></td><th scope="col"><span class="price-time">30<span>分</span></span><span class="price-frequency">1回あたり</span></th><th scope="col"><span class="price-time">45<span>分</span></span><span class="price-frequency">1回あたり</span></th></tr>
+							</thead>
+							<tbody>
+								<tr><th scope="row">子ども</th><td><span class="price-amount">6,500<span class="yen">円</span></span></td><td><span class="price-amount">9,000<span class="yen">円</span></span></td></tr>
+								<tr><th scope="row">大人</th><td><span class="price-amount">7,000<span class="yen">円</span></span></td><td><span class="price-amount">10,000<span class="yen">円</span></span></td></tr>
+							</tbody>
+						</table>
+						</div>
+						<div class="price-conditions"><p>入会金<span class="price-zero">0<span>円</span></span></p><p>教材費・発表会費は別途</p></div>
+					</div>
+					<div class="price-trial">
+						<div class="price-trial-copy"><h3><span class="trial-title">体験レッスン</span><span class="trial-free">無料</span></h3><p><span class="ph">教室の雰囲気を、</span><wbr><span class="ph">まずは体験してみませんか。</span></p></div>
+						<a href="#contact" class="btn btn-primary">体験レッスンを<wbr>申し込む</a>
 					</div>
 				</div>
-				<p class="price-lead reveal"><span class="ph">まずはお気軽に、</span><wbr><span class="ph"><span class="ph">体験レッスン（無料）を</span><wbr>お申し込みください。</span></p>
-				<p class="center reveal"><a href="#contact" class="btn btn-outline">お問い合わせへ</a></p>
+				<p class="price-notes reveal"><span class="ph">上記以外のレッスン時間・回数も</span><wbr><span class="ph">お気軽にご相談ください。</span></p>
 			</div>
 		</section>
 
