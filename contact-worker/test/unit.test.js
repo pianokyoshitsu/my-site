@@ -830,6 +830,140 @@ test("送り直し（定期処理）：見届けた結果を記録できなか�
 	assert.ok(!ok, "記録に失敗した回は正常終了にしない");
 });
 
+/* ---------- 営業・迷惑の仕分け（2026-12-25） ---------- */
+const DIGEST = { cron: "0 0 * * 0" };
+/* Anthropic API の偽物。answer：返す文字列／"hang"／"http500"／"throw" */
+function fakeAI(answer) {
+	const calls = [];
+	const fn = async (url, init) => {
+		calls.push({ url, body: JSON.parse(init.body), key: init.headers["x-api-key"] });
+		if (answer === "hang") return new Promise((_, rej) => init.signal && init.signal.addEventListener("abort", () => rej(new Error("aborted"))));
+		if (answer === "throw") throw new Error("network");
+		if (answer === "http500") return new Response("err", { status: 500 });
+		return new Response(JSON.stringify({ content: [{ type: "text", text: answer }] }), { status: 200 });
+	};
+	fn.calls = calls;
+	return fn;
+}
+const envAI = (DB, EMAIL, ai) => ({
+	DB, EMAIL, ANTHROPIC_API_KEY: "test-key", CLASSIFY_FETCH: ai,
+	CONTACT_TEST_TIMING: { ...FAST, deadlineMs: 3000, classifyMs: 800, classifyReserveMs: 500 },
+});
+const SALES = '{"verdict":"sales","reason":"SEO営業"}';
+const INQ = '{"verdict":"inquiry","reason":"体験の申し込み"}';
+
+test("仕分け：営業と判定 → すぐにはメールせず held・送った人には成功を返す・理由が残る", async () => {
+	const DB = makeD1(), EMAIL = makeEmail(), ai = fakeAI(SALES);
+	const res = await worker.fetch(jsonReq(SAMPLE), envAI(DB, EMAIL, ai));
+	assert.equal(res.status, 200);
+	assert.equal((await res.json()).success, "true");
+	assert.equal(EMAIL.calls, 0);
+	const [row] = DB.rows();
+	assert.equal(row.mail_status, "held");
+	assert.equal(row.suspicious, 2);
+	assert.equal(row.mail_error, "HELD: SEO営業");
+	assert.equal(row.lock_token, null);
+	assert.equal(ai.calls[0].body.model, "claude-haiku-5-5");
+	assert.equal(ai.calls[0].key, "test-key");
+	assert.ok(ai.calls[0].body.messages[0].content.includes("発表会について知りたいです"));
+});
+
+test("仕分け：本物と判定 → 今までどおり届く", async () => {
+	const DB = makeD1(), EMAIL = makeEmail();
+	const res = await worker.fetch(jsonReq(SAMPLE), envAI(DB, EMAIL, fakeAI(INQ)));
+	assert.equal(res.status, 200);
+	assert.equal(EMAIL.sent.length, 1);
+	assert.equal(DB.rows()[0].mail_status, "sent");
+	assert.equal(DB.rows()[0].suspicious, 0);
+});
+
+for (const [label, ans] of [["時間切れ", "hang"], ["APIエラー(500)", "http500"], ["通信の失敗", "throw"], ["答えが壊れている", "よくわかりません"], ["知らない答え", '{"verdict":"maybe"}']]) {
+	test("仕分け：" + label + " → 判定なしで今までどおり届く（取りこぼさない）", async () => {
+		const DB = makeD1(), EMAIL = makeEmail();
+		const res = await worker.fetch(jsonReq(SAMPLE), envAI(DB, EMAIL, fakeAI(ans)));
+		assert.equal(res.status, 200);
+		assert.equal(EMAIL.sent.length, 1);
+		assert.equal(DB.rows()[0].mail_status, "sent");
+	});
+}
+
+test("仕分け：キーが無ければ API を呼ばない（今までどおり）", async () => {
+	const DB = makeD1(), EMAIL = makeEmail(), ai = fakeAI(SALES);
+	const e = envAI(DB, EMAIL, ai);
+	delete e.ANTHROPIC_API_KEY;
+	await worker.fetch(jsonReq(SAMPLE), e);
+	assert.equal(ai.calls.length, 0);
+	assert.equal(EMAIL.sent.length, 1);
+});
+
+test("仕分け：控えが保存できない（D1障害）ときは判定せずに届ける", async () => {
+	const DB = makeD1({ failAll: true }), EMAIL = makeEmail(), ai = fakeAI(SALES);
+	const res = await worker.fetch(jsonReq(SAMPLE), envAI(DB, EMAIL, ai));
+	assert.equal(res.status, 200);
+	assert.equal(ai.calls.length, 0);
+	assert.equal(EMAIL.sent.length, 1);
+});
+
+test("仕分け：held は10分おきの送り直しで送らない・健康確認も正常のまま", async () => {
+	const DB = makeD1(), EMAIL = makeEmail();
+	await worker.fetch(jsonReq(SAMPLE), envAI(DB, EMAIL, fakeAI(SALES)));
+	DB.sql.prepare("UPDATE submissions SET received_at = ?").run(new Date(Date.now() - 3600000).toISOString());
+	await worker.scheduled(RESCUE, envAI(DB, EMAIL, fakeAI(SALES)), {});
+	assert.equal(EMAIL.calls, 0);
+	assert.equal(DB.rows()[0].mail_status, "held");
+	const h = await (await worker.fetch(new Request("https://x/health"), envAI(DB, EMAIL, null))).json();
+	assert.equal(h.ok, true);
+	assert.equal(h.held_over_9days, 0);
+});
+
+test("まとめ送り：held を1通にまとめて全文で送り、sent にする（held 以外は入れない）", async () => {
+	const DB = makeD1(), EMAIL = makeEmail();
+	await worker.fetch(jsonReq({ ...SAMPLE, "お名前": "営業 一郎" }), envAI(DB, EMAIL, fakeAI(SALES)));
+	await worker.fetch(jsonReq({ ...SAMPLE, "お名前": "営業 二郎" }), envAI(DB, EMAIL, fakeAI(SALES)));
+	await worker.fetch(jsonReq(SAMPLE), envAI(DB, EMAIL, fakeAI(INQ)));
+	assert.equal(EMAIL.sent.length, 1);
+	await worker.scheduled(DIGEST, envAI(DB, EMAIL, null), {});
+	assert.equal(EMAIL.sent.length, 2);
+	const d = EMAIL.sent[1];
+	assert.equal(d.to, "piano.kyoshitsu.75@gmail.com");
+	assert.ok(d.subject.includes("2件"));
+	assert.ok(d.text.includes("営業 一郎") && d.text.includes("営業 二郎"));
+	assert.ok(!d.text.includes("テスト 花子"));
+	assert.ok(d.text.includes("発表会について知りたいです。\n送迎の都合で平日夕方が希望です。"));
+	assert.ok(d.text.includes("判定の理由：SEO営業"));
+	assert.deepEqual(DB.rows().map((r) => r.mail_status), ["sent", "sent", "sent"]);
+	await worker.scheduled(DIGEST, envAI(DB, EMAIL, null), {});
+	assert.equal(EMAIL.sent.length, 2, "2回目は送るものが無い");
+});
+
+test("まとめ送り：送れなかったら held のまま残る（消さない）・9日たつと健康確認が異常を出す", async () => {
+	const DB = makeD1(), EMAIL = makeEmail(["E_INTERNAL_SERVER_ERROR"]);
+	await worker.fetch(jsonReq(SAMPLE), envAI(DB, EMAIL, fakeAI(SALES)));
+	await worker.scheduled(DIGEST, envAI(DB, EMAIL, null), {});
+	assert.equal(DB.rows()[0].mail_status, "held");
+	DB.sql.prepare("UPDATE submissions SET received_at = ?").run(new Date(Date.now() - 10 * 86400000).toISOString());
+	const h = await (await worker.fetch(new Request("https://x/health"), envAI(DB, EMAIL, null))).json();
+	assert.equal(h.ok, false);
+	assert.equal(h.held_over_9days, 1);
+});
+
+test("まとめ送り：31件以上は何通かに分けて全部送る", async () => {
+	const DB = makeD1(), EMAIL = makeEmail();
+	for (let i = 0; i < 35; i++) await worker.fetch(jsonReq({ ...SAMPLE, "お名前": "営業" + i }), envAI(DB, EMAIL, fakeAI(SALES)));
+	await worker.scheduled(DIGEST, envAI(DB, EMAIL, null), {});
+	assert.equal(EMAIL.sent.length, 2);
+	assert.ok(DB.rows().every((r) => r.mail_status === "sent"));
+});
+
+test("held を本物に戻す手順（mail_status=failed, suspicious=0）で、定期処理が普通のメールで届ける", async () => {
+	const DB = makeD1(), EMAIL = makeEmail();
+	await worker.fetch(jsonReq(SAMPLE), envAI(DB, EMAIL, fakeAI(SALES)));
+	DB.sql.prepare("UPDATE submissions SET mail_status = 'failed', suspicious = 0, rescue_rounds = 0, lock_token = NULL, lock_until = NULL, received_at = ?").run(new Date(Date.now() - 3600000).toISOString());
+	await worker.scheduled(RESCUE, envAI(DB, EMAIL, null), {});
+	assert.equal(EMAIL.sent.length, 1);
+	assert.ok(EMAIL.sent[0].subject.includes("体験レッスンのお申し込み"));
+});
+
 test("ログにお客さまのアドレスや入力内容が出ていない", async () => {
 	const joined = logs.join("\n");
 	assert.ok(!joined.includes("parent@example.com"), "アドレスが出ていない");

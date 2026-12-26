@@ -27,7 +27,17 @@
  *   見る：SELECT id, received_at, mail_status, mail_attempts, rescue_rounds, mail_error FROM submissions WHERE mail_status <> 'sent';
  *   原因を直したあと、その1件だけ送り直す：UPDATE submissions SET mail_status = 'failed', rescue_rounds = 0, lock_token = NULL, lock_until = NULL WHERE id = <番号>;
  *   手で対応済みにする（教室に別の方法で伝えた等）：UPDATE submissions SET mail_status = 'resolved', lock_token = NULL, lock_until = NULL WHERE id = <番号>;
+ *
+ * 営業・迷惑の仕分け（2026-12-25〜・classify.js）：
+ *   控えを保存したあと Claude Haiku に判定させ、はっきり営業・迷惑なものだけ mail_status = 'held'（すぐにはメールしない）にする。
+ *   判定できなかったとき（キー未設定・時間切れ・通信の失敗）は今までどおり届ける。held も捨てずに、毎週日曜9:00（日本時間）に
+ *   まとめて1通で教室へ送る（DIGEST_CRON）。送れたら 'sent' になる。理由は mail_error に「HELD: 理由」で残る。
+ *   held の見方：SELECT id, received_at, mail_error, data FROM submissions WHERE suspicious = 2 ORDER BY id DESC;
+ *   held を今すぐ普通のメールで届ける（本物だった）：UPDATE submissions SET mail_status = 'failed', suspicious = 0, rescue_rounds = 0, lock_token = NULL, lock_until = NULL WHERE id = <番号>;
+ *   （10分以内に定期処理が【再送】付きで届ける）。仕分けを止める：Worker の秘密 ANTHROPIC_API_KEY を消す。
  */
+
+import { classify } from "./classify.js";
 
 const TO = "piano.kyoshitsu.75@gmail.com";
 const FROM = { email: "form@nanakopiano.com", name: "石原菜々子 ピアノ教室 ホームページ" };
@@ -53,6 +63,13 @@ const EMAIL_FIELD = "メールアドレス";
 const OLD_CONTACT_FIELD = "ご連絡先（電話番号またはメールアドレス）";
 const HONEYPOT = "_honey";
 
+/* 営業・迷惑の仕分け */
+const CLASSIFY_MS = 5500; /* 判定を待つ上限。超えたら判定なしで今までどおり届ける */
+const DIGEST_CRON = "0 0 * * 0"; /* 毎週日曜 9:00（日本時間）：営業・迷惑と判定したものをまとめて送る */
+const DIGEST_FROM = { email: "form@nanakopiano.com", name: "石原菜々子 ピアノ教室 ホームページ（営業・迷惑の仕分け）" };
+const DIGEST_MAX = 30; /* 1通に入れる件数（多いときは何通かに分ける） */
+const HEALTH_HELD_STALE_MS = 9 * 86400000; /* 健康確認：9日以上まとめ送りされていない held があれば異常 */
+
 /* 受け付ける送信の大きさ。日本語は送信時に最大9倍ほどに膨らむので、長文でも十分入る大きさにしてある */
 const MAX_BODY_BYTES = 512 * 1024;
 
@@ -63,6 +80,8 @@ const TIMING = {
 	settleMs: 25000, /* 時間内に終わらなかった送信を、返事のあと裏で待つ上限（Workers は返事のあと約30秒まで処理を続けられる） */
 	rescueSendMs: 45000, /* 定期処理の送り直し1件で送信を待つ上限（定期処理は最大15分動けるので、返事の都合が無いぶん長く待つ） */
 	backoffMs: 600, /* 送り直しの間隔（回数×この値） */
+	classifyMs: CLASSIFY_MS, /* 営業・迷惑の判定を待つ上限 */
+	classifyReserveMs: 4500, /* 判定のあとメール送信のために残しておく時間（足りなければ判定せずに届ける） */
 	lockMs: 90000, /* 担当札の有効期限（この間はほかの処理が触らない）。⚠️必ず deadlineMs＋settleMs より十分長くすること */
 };
 const SEND_ATTEMPTS = 3;
@@ -138,6 +157,17 @@ export default {
 		const token = newToken();
 		/* 最後の記録の時間を残しておく */
 		const id = await saveRecord(env, t, receivedAt, fields, suspicious, token, deadline - t.d1Ms);
+
+		/* 営業・迷惑の仕分け。控えがあるときだけ（控えが無いと、止めたものを後で届けられない） */
+		if (id != null) {
+			const v = await classify(env, fields, suspicious, Math.min(t.classifyMs, deadline - Date.now() - t.classifyReserveMs));
+			console.log("contact", "classify", id, v.verdict, v.source);
+			if (v.verdict === "sales" && (await holdRecord(env, t, id, token, v.reason, deadline))) {
+				return success(wantsJson, id); /* 送った人には普通の「送信しました」を出す（営業と判定したことは見せない） */
+			}
+			/* 止める記録ができなかったら、今までどおり届ける（取りこぼさない） */
+		}
+
 		const result = await sendMail(env, t, { fields, receivedAt, id, suspicious, resend: false }, deadline - t.d1Ms);
 
 		if (result.pending || result.unknown) {
@@ -163,6 +193,10 @@ export default {
 	async scheduled(event, env, ctx) {
 		const t = timing(env);
 		await ensureTable(env);
+		if (event && event.cron === DIGEST_CRON) {
+			await digest(env, t);
+			return;
+		}
 		if (event && event.cron === CLEANUP_CRON) {
 			const cutoff = new Date(Date.now() - KEEP_DAYS * 86400000).toISOString();
 			await env.DB.prepare("DELETE FROM submissions WHERE mail_status = 'sent' AND received_at < ?").bind(cutoff).run();
@@ -281,8 +315,8 @@ async function ensureTable(env) {
 			"id INTEGER PRIMARY KEY AUTOINCREMENT," +
 			"received_at TEXT NOT NULL," +
 			"data TEXT NOT NULL," +
-			"suspicious INTEGER NOT NULL DEFAULT 0," +
-			"mail_status TEXT NOT NULL DEFAULT 'pending'," + /* pending / sent / failed / gave_up / resolved（手で対応済み） */
+			"suspicious INTEGER NOT NULL DEFAULT 0," + /* 0＝なし／1＝隠し欄に入力あり／2＝営業・迷惑と判定（held にした） */
+			"mail_status TEXT NOT NULL DEFAULT 'pending'," + /* pending / sent / failed / gave_up / resolved（手で対応済み）/ held（営業・迷惑の判定で週1のまとめ待ち） */
 			"mail_attempts INTEGER NOT NULL DEFAULT 0," + /* メールAPIを呼んだ合計回数 */
 			"rescue_rounds INTEGER NOT NULL DEFAULT 0," + /* 定期処理が送り直しを担当した回数 */
 			"lock_token TEXT," +
@@ -351,6 +385,86 @@ async function finishRecord(env, t, id, token, result, deadline, giveUp) {
 		log("finish", id, errCode(e));
 		return false;
 	}
+}
+
+/* 営業・迷惑と判定した控えを held にする（自分の札が付いた pending のときだけ）。できたら true */
+async function holdRecord(env, t, id, token, reason, deadline) {
+	const ms = Math.min(t.d1Ms, deadline - Date.now());
+	if (ms <= 0) return false;
+	try {
+		const res = await withTimeout(
+			env.DB.prepare(
+				"UPDATE submissions SET mail_status = 'held', suspicious = 2, mail_error = ?1, lock_token = NULL, lock_until = NULL " +
+					"WHERE id = ?2 AND lock_token = ?3 AND mail_status = 'pending'"
+			)
+				.bind(("HELD: " + (reason || "")).slice(0, 300), id, token)
+				.run(),
+			ms
+		);
+		return !!(res && res.meta && res.meta.changes === 1);
+	} catch (e) {
+		log("hold", id, errCode(e));
+		return false;
+	}
+}
+
+/* 週1回：held をまとめて1通（多ければ数通）で教室へ送り、送れた分を sent にする。送れなければ held のまま（翌週また送る） */
+async function digest(env, t) {
+	for (let round = 0; round < 10; round++) {
+		const { results } = await env.DB.prepare(
+			"SELECT id, received_at, data, mail_error FROM submissions WHERE mail_status = 'held' ORDER BY id LIMIT ?1"
+		)
+			.bind(DIGEST_MAX)
+			.all();
+		const rows = results || [];
+		if (rows.length === 0) return;
+		const mail = buildDigest(rows);
+		try {
+			const res = await withTimeout(Promise.resolve(env.EMAIL.send(mail)), t.rescueSendMs);
+			const now = new Date().toISOString();
+			const ids = rows.map((r) => r.id);
+			await env.DB.prepare(
+				"UPDATE submissions SET mail_status = 'sent', mailed_at = ?1, last_attempt_at = ?1, mail_attempts = mail_attempts + 1, message_id = ?2 " +
+					"WHERE mail_status = 'held' AND id IN (" + ids.map((_, i) => "?" + (i + 3)).join(",") + ")"
+			)
+				.bind(now, res && res.messageId ? String(res.messageId) : null, ...ids)
+				.run();
+			console.log("contact", "digest", ids.length, "SENT");
+		} catch (e) {
+			log("digest", null, errCode(e));
+			return;
+		}
+		if (rows.length < DIGEST_MAX) return;
+	}
+}
+
+function buildDigest(rows) {
+	const lines = [];
+	lines.push("ホームページのお問い合わせフォームに届いたもののうち、営業・宣伝・迷惑送信と自動で判定して、すぐにはお送りしなかったものの一覧です（" + rows.length + "件）。");
+	lines.push("ふだんは読まずに削除して大丈夫です。");
+	lines.push("もし体験レッスンの申し込みなど本物のお問い合わせが混ざっていたら、下の連絡先へ直接お返事ください。");
+	lines.push("");
+	for (const r of rows) {
+		const fields = parseFields(r.data) || [["（控えが読めませんでした）", String(r.data || "")]];
+		const reason = String(r.mail_error || "").replace(/^HELD:\s*/, "");
+		lines.push("━━━━━━━━━━━━━━━━");
+		lines.push("受付番号：" + r.id + "　受付日時：" + formatJst(new Date(r.received_at)) + "（日本時間）");
+		if (reason) lines.push("判定の理由：" + reason);
+		lines.push("");
+		for (const [k, v] of fields) {
+			lines.push("■ " + k);
+			lines.push(v);
+			lines.push("");
+		}
+	}
+	lines.push("――――――――――――――――");
+	lines.push("このメールは nanakopiano.com のフォームから自動で週1回（日曜の朝）送られています。");
+	return {
+		to: TO,
+		from: DIGEST_FROM,
+		subject: "【ホームページ】営業・迷惑と判定したお問い合わせ " + rows.length + "件（週1回のまとめ）",
+		text: lines.join("\n"),
+	};
 }
 
 /* 送れなかった控えを送り直す（10分おきに呼ばれる） */
@@ -486,6 +600,10 @@ async function health(env, t) {
 					.bind(new Date(nowMs - HEALTH_UNSENT_AFTER_MS).toISOString())
 					.first();
 				const gaveUp = await env.DB.prepare("SELECT COUNT(*) AS n FROM submissions WHERE mail_status = 'gave_up'").first();
+				const heldOld = await env.DB.prepare("SELECT COUNT(*) AS n FROM submissions WHERE mail_status = 'held' AND received_at < ?1")
+					.bind(new Date(nowMs - HEALTH_HELD_STALE_MS).toISOString())
+					.first();
+				const heldOldN = heldOld ? Number(heldOld.n) : 0;
 				const beat = await env.DB.prepare("SELECT v FROM meta WHERE k = 'last_rescue_ok_at'").first();
 				const lastOkAt = beat && beat.v ? String(beat.v) : null;
 				const lastOkMs = lastOkAt ? Date.parse(lastOkAt) : NaN;
@@ -494,9 +612,10 @@ async function health(env, t) {
 				const unsentN = unsent ? Number(unsent.n) : 0;
 				const gaveUpN = gaveUp ? Number(gaveUp.n) : 0;
 				return json(200, {
-					ok: unsentN === 0 && gaveUpN === 0 && !rescueStale,
+					ok: unsentN === 0 && gaveUpN === 0 && !rescueStale && heldOldN === 0,
 					unsent_over_30min: unsentN,
 					gave_up: gaveUpN,
+					held_over_9days: heldOldN,
 					last_rescue_ok_at: lastOkAt,
 					rescue_stale: rescueStale,
 					checked_at: new Date(nowMs).toISOString(),
